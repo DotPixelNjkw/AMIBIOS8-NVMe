@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""One-shot AMIBIOS8 NVMe build: class-match 1B loader patch + generic OpROM.
+
+Usage:
+    python NVMe-BIOS-Core\\tools\\add_nvme.py P5Q31102.ROM \
+        --out NVMe-BIOS-Core\\output\\P5Q3NV_full.ROM
+
+Steps (all scripted, no GUI):
+  1. nvme_loader_patch.patch_loader_payload() on the 1B module:
+     - detects the DIM_CSEG loader sites by byte patterns (exist cfg / exist
+       query / 2nd-loader capture / 2nd query / finalize query + BDF slot);
+     - adds an NVME_CLS Slab segment at E800:0000 with the class-match stubs;
+     - redirects the 5 OpROM lookup sites to the F00D:BEEF placeholder.
+  2. amitool replace <1B index> --mmtool-resize: writes the grown 1B record back
+     (re-links chain, shifts following MAIN records, fixes checksums).
+  3. use the bundled generic OpROM NvmeOpRom/NvmeOpRom_generic.bin (PCIR
+     F00D:BEEF; already patched for class-code discovery, no build step).
+  4. amitool insert kind-20 ident BEEFF00D after the onboard NIC (10EC:8168).
+  5. amitool verify --baseline <input>.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+__version__ = "0.1alpha"
+
+HERE = Path(__file__).resolve().parent
+CORE = HERE if (HERE / "NvmeOpRom").is_dir() else HERE.parent
+TOOL = HERE / "amitool.py"
+DEFAULT_PAYLOAD = CORE / "NvmeOpRom" / "NvmeOpRom_generic.bin"
+
+sys.path.insert(0, str(HERE))
+import amitool as A  # noqa: E402
+import nvme_loader_patch  # noqa: E402
+
+
+def choose_anchor(main):
+    roms = [(i, m) for i, m in enumerate(main) if m.kind == 0x20]
+    for i, m in roms:
+        if m.ident == 0x816810EC:          # onboard Realtek NIC (default placement)
+            return i
+    if roms:
+        return roms[-1][0]
+    return len(main) - 2
+
+
+def run(cmd):
+    r = subprocess.run([str(x) for x in cmd], capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.stderr.write("FAILED: %s\n%s%s\n" % (" ".join(map(str, cmd)), r.stdout, r.stderr))
+        raise SystemExit(r.returncode)
+    return r
+
+
+def _shift_fallback(d, h, main, ebb, m1b, newpl, payload, ident, out_path):
+    """Fallback when the grown 1B record has no FF space above it.
+
+    Shift the whole physically-below-1B block down by delta+need, grow 1B into
+    the gap (its end moves down by 'need'), leaving a new FF hole of 'need'
+    bytes right after the 1B record for the OpROM record.  All chain links and
+    record checksums are recomputed.  Only for layouts with no EBB.
+    """
+    import struct
+    n = len(d)
+    base = A._main_base(d, h)
+    i1b = main.index(m1b)
+    rec0 = A.build_record(newpl, m1b.kind, m1b.flags, m1b.ident, m1b.link_raw)
+    delta = len(rec0) - (m1b.end - m1b.start)
+    need = len(A.build_record(payload, 0x20, 0, ident, 0))
+    shift = delta + need
+    if ebb:
+        raise SystemExit("shift fallback currently requires a layout without EBB")
+    below = sorted([x for x in main if x.start < m1b.start], key=lambda x: x.start)
+    if not below:
+        raise SystemExit("shift fallback: nothing below 1B")
+    block_start, block_end = below[0].start, m1b.start
+    if block_start - shift < 0 or any(x != 0xFF for x in d[block_start - shift:block_start]):
+        raise SystemExit("shift fallback: no FF space below the shifted block")
+    img = bytearray(d)
+    img[block_start - shift:block_end - shift] = d[block_start:block_end]
+    newpos = {id(x): (x.start - shift if (x.start < m1b.start or x is m1b) else x.start)
+              for x in main}
+    newstart = m1b.start - shift
+    if i1b + 1 < len(main):
+        link = A.encode_ptr(newpos[id(main[i1b + 1])] + 8, n, base)
+    else:
+        link = 0xFFFFFFFF
+    rec = A.build_record(newpl, m1b.kind, m1b.flags, m1b.ident, link)
+    newend = newstart + len(rec)
+    img[newstart:newend] = rec
+    if newend < m1b.end:
+        img[newend:m1b.end] = b"\xFF" * (m1b.end - newend)
+    for j, x in enumerate(main):
+        s = newpos[id(x)]
+        want = (0xFFFFFFFF if j == len(main) - 1
+                else A.encode_ptr(newpos[id(main[j + 1])] + 8, n, base))
+        size = struct.unpack_from("<I", img, s)[0]
+        r = bytearray(img[s:s + 20 + size])
+        if struct.unpack_from("<I", r, 8)[0] != want:
+            struct.pack_into("<I", r, 8, want)
+            A.fix_record_checksum(r)
+            img[s:s + len(r)] = r
+    hnew = A.encode_ptr(newpos[id(main[0])] + 8, n, base)
+    if struct.unpack_from("<I", img, h + 18)[0] != hnew:
+        struct.pack_into("<I", img, h + 18, hnew)
+    A._maybe_fix_main_checksum(d, img, h)
+    Path(out_path).write_bytes(img)
+    return newend
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Add NVMe support to an AMIBIOS8 image (1B loader patch + generic OpROM)")
+    ap.add_argument("--version", action="version", version="AMIBIOS8-NVMe " + __version__)
+    ap.add_argument("rom")
+    ap.add_argument("--out", help="output ROM (default: <input>_NVMe.ROM)")
+    ap.add_argument("--after-main", type=int, default=None,
+                    help="MAIN index to insert after (default: auto)")
+    ap.add_argument("--vendor", default="F00D")
+    ap.add_argument("--device", default="BEEF")
+    ap.add_argument("--payload", help="use an existing OpROM file instead of building generic")
+    ap.add_argument("--no-loader-patch", action="store_true",
+                    help="skip the 1B loader patch; only insert the OpROM module")
+    ap.add_argument("--force", action="store_true", help="overwrite an existing output")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+
+    rom = Path(a.rom).resolve()
+    if not rom.is_file():
+        raise SystemExit("input not found: %s" % rom)
+    out = Path(a.out).resolve() if a.out else rom.with_name(rom.stem + "_NVMe.ROM")
+    if out.exists() and not a.force:
+        raise SystemExit("output exists (use --force): %s" % out)
+
+    try:
+        vid = int(a.vendor, 16)
+        did = int(a.device, 16)
+    except ValueError:
+        raise SystemExit("vendor/device must be hex")
+    ident = vid | (did << 16)
+
+    d, h, main, ebb = A.load(str(rom))
+    if any(m.kind == 0x20 and m.ident == ident for m in main):
+        raise SystemExit("input already contains a kind-20 module ident %08X" % ident)
+
+    if a.payload:
+        payload = Path(a.payload).resolve()
+    else:
+        payload = DEFAULT_PAYLOAD
+    if not payload.is_file():
+        raise SystemExit("OpROM payload not found: %s" % payload)
+
+    import struct as _struct
+    h14_before = "%08X" % _struct.unpack_from("<I", d, h + 14)[0]
+    td = out.parent
+    pfile = td / (out.stem + ".1b_payload.bin")
+    tmp_rom = td / (out.stem + ".loader_patched.rom")
+    try:
+        work_rom = rom
+        loader_patched = False
+        hole = None
+        if not a.no_loader_patch:
+            m1b = next((m for m in main if m.kind == 0x1B), None)
+            if m1b is None:
+                raise SystemExit("1B module not found; cannot patch loader")
+            pl = A.expanded(d, m1b)
+            newpl = nvme_loader_patch.patch_loader_payload(pl, ident)
+            pfile.write_bytes(newpl)
+            idx = [i for i, m in enumerate(A.all_sorted(ebb, main)) if m is m1b][0]
+            rp = subprocess.run([str(x) for x in
+                                 [sys.executable, TOOL, "replace", rom, idx, pfile,
+                                  "--mmtool-resize", "--out", tmp_rom]],
+                                capture_output=True, text=True)
+            if rp.returncode != 0:
+                if "no FF space above the physical block" in (rp.stdout + rp.stderr):
+                    hole = _shift_fallback(d, h, main, ebb, m1b, newpl, payload.read_bytes(),
+                                           ident, tmp_rom)
+                else:
+                    sys.stderr.write(rp.stdout + rp.stderr)
+                    raise SystemExit(rp.returncode)
+            work_rom = tmp_rom
+            loader_patched = True
+            d, h, main, ebb = A.load(str(work_rom))
+
+        ai = a.after_main if a.after_main is not None else choose_anchor(main)
+        if not (0 <= ai < len(main) - 1):
+            raise SystemExit("--after-main out of range: %d" % ai)
+        ins = [sys.executable, TOOL, "insert", work_rom, payload,
+               "--kind", "20", "--vid", a.vendor, "--did", a.device,
+               "--after-main", ai, "--out", out]
+        if hole is not None:
+            ins += ["--hole", "%X" % hole]
+        r = run(ins)
+        v = run([sys.executable, TOOL, "verify", out, "--baseline", rom, "--no-decode"])
+        d2, h2, main2, ebb2 = A.load(str(out))
+        import struct
+        info = {
+            "input": str(rom), "output": str(out),
+            "loader_patched": loader_patched, "anchor_main": ai,
+            "new_ident": "%08X" % ident, "payload": str(payload),
+            "payload_bytes": payload.stat().st_size,
+            "records": len(main2) + len(ebb2),
+            "bad_checksum": sum(1 for m in A.all_sorted(ebb2, main2) if not A.rec_valid(d2, m)),
+            "h14_before": h14_before,
+            "h14_after": "%08X" % struct.unpack_from("<I", d2, h2 + 14)[0],
+            "sha256": hashlib.sha256(out.read_bytes()).hexdigest().upper(),
+            "insert_stdout": r.stdout.strip(),
+            "verify_stdout": v.stdout.strip(),
+        }
+        if a.json:
+            print(json.dumps(info, ensure_ascii=False, indent=2))
+        else:
+            print("input :", rom)
+            print("output:", out)
+            print("loader 1B patched:", loader_patched)
+            print("OpROM :", payload, "(%d bytes, ident %08X)" % (payload.stat().st_size, ident))
+            print("anchor: after MAIN[%d]" % ai)
+            print("header h+14:", info["h14_before"], "->", info["h14_after"])
+            print("records=%d bad=%d" % (info["records"], info["bad_checksum"]))
+            print("sha256:", info["sha256"])
+            print(v.stdout.strip())
+        return 0
+    finally:
+        for f in (pfile, tmp_rom):
+            try:
+                f.unlink()
+            except OSError:
+                pass
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
