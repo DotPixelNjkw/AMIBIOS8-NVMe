@@ -63,10 +63,13 @@ def run(cmd):
 def _shift_fallback(d, h, main, ebb, m1b, newpl, payload, ident, out_path):
     """Fallback when the grown 1B record has no FF space above it.
 
-    Shift the whole physically-below-1B block down by delta+need, grow 1B into
-    the gap (its end moves down by 'need'), leaving a new FF hole of 'need'
-    bytes right after the 1B record for the OpROM record.  All chain links and
-    record checksums are recomputed.  Only for layouts with no EBB.
+    Shift the whole physically-below-1B MAIN block down by delta+need, grow 1B
+    into the gap (its end moves down by 'need'), leaving a new FF hole of
+    'need' bytes right after the 1B record for the OpROM record.  All chain
+    links and record checksums are recomputed.  EBB records stay in place;
+    EBB links that target a moved MAIN node are rewritten (base-relative or
+    AMIEBBLK-relative encoding).  EBB records inside the shifted block are
+    rejected because the raw block copy would duplicate them.
     """
     import struct
     n = len(d)
@@ -76,12 +79,12 @@ def _shift_fallback(d, h, main, ebb, m1b, newpl, payload, ident, out_path):
     delta = len(rec0) - (m1b.end - m1b.start)
     need = len(A.build_record(payload, 0x20, 0, ident, 0))
     shift = delta + need
-    if ebb:
-        raise SystemExit("shift fallback currently requires a layout without EBB")
     below = sorted([x for x in main if x.start < m1b.start], key=lambda x: x.start)
     if not below:
         raise SystemExit("shift fallback: nothing below 1B")
     block_start, block_end = below[0].start, m1b.start
+    if any(not (e.end <= block_start or e.start >= block_end) for e in ebb):
+        raise SystemExit("shift fallback: EBB inside the shifted block is not supported")
     if block_start - shift < 0 or any(x != 0xFF for x in d[block_start - shift:block_start]):
         raise SystemExit("shift fallback: no FF space below the shifted block")
     img = bytearray(d)
@@ -108,6 +111,39 @@ def _shift_fallback(d, h, main, ebb, m1b, newpl, payload, ident, out_path):
             struct.pack_into("<I", r, 8, want)
             A.fix_record_checksum(r)
             img[s:s + len(r)] = r
+    # EBB records are not moved, but their links may point at moved MAIN nodes.
+    # P7H55-M LE and similar boards encode those links relative to AMIEBBLK.
+    moved = {x.ptr: newpos[id(x)] + 8 for x in main if newpos[id(x)] != x.start}
+    old_main_nodes = {x.ptr for x in main}
+    for e in ebb:
+        raw = e.link_raw
+        if raw == 0xFFFFFFFF:
+            continue
+        rel_base = getattr(e, "ident_e", None)
+        rel_node = (rel_base + raw) if rel_base is not None else None
+        abs_node = A.decode_ptr(raw, n, base)
+        # Same candidate order as walk_ebb: >1MB images prefer the
+        # AMIEBBLK-relative form, smaller images the absolute far pointer.
+        order = ([("rel", rel_node), ("abs", abs_node)] if n > 0x100000
+                 else [("abs", abs_node), ("rel", rel_node)])
+        hit = next(((kind, node) for kind, node in order
+                    if node is not None and node in old_main_nodes), None)
+        if hit is None:
+            continue
+        kind, node = hit
+        new_node = moved.get(node, node)
+        if new_node == node:
+            continue
+        if kind == "rel":
+            new_raw = new_node - rel_base
+            if not (0 <= new_raw <= 0xFFFFFFFF):
+                raise SystemExit("shift fallback: cannot encode EBB link at %06X" % e.start)
+        else:
+            new_raw = A.encode_ptr(new_node, n, base)
+        r = bytearray(img[e.start:e.end])
+        struct.pack_into("<I", r, 8, new_raw)
+        A.fix_record_checksum(r)
+        img[e.start:e.end] = r
     hnew = A.encode_ptr(newpos[id(main[0])] + 8, n, base)
     if struct.unpack_from("<I", img, h + 18)[0] != hnew:
         struct.pack_into("<I", img, h + 18, hnew)

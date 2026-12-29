@@ -2,7 +2,8 @@
 
 给 **AMIBIOS8** 主板加入通用 NVMe（Legacy Option ROM）启动支持的一键脚本。
 
-> **0.1alpha**：已通过静态校验（amitool）并用 AMIBCP 3.47 交叉核对，**尚未实机刷写验证**。
+> **0.1alpha**：P5Q3 已实机刷写验证，P7H55-M LE 的历史构建镜像也已实机验证（见
+> [VALIDATED.md](VALIDATED.md)）；其余镜像通过静态校验（amitool）并用 AMIBCP 3.47 交叉核对。
 > 修改 BIOS 有风险，请自备编程器或恢复手段后再刷写。
 
 ## 一键使用
@@ -60,7 +61,9 @@ python add_nvme.py OriginalBIOS/P5Q31102.ROM --out P5Q3_NVMe.ROM
 - 仅 **AMIBIOS8**（存在 `AMIBIOSC0800` 头）。
 - 1B 需属于已知的 DIM loader 代码家族：Slab 带 `DIM_CSEG` 等段名（较新格式），或老式
   无段名 Slab 中能按代码特征唯一定位（更老的 512KB 版）。无法识别时会直接报错退出。
-- 已验证（静态/校验）：P5Q3、P5W-DH、P6T-SE、M3A78（AMD）、P5GD1-VM，见 [VALIDATED.md](VALIDATED.md)。
+- 已实机验证：P5Q3（发布包产物）、P7H55-M LE（历史构建镜像，见 VALIDATED.md 说明）。
+- 静态/校验：P5W-DH、P6T-SE、M3A78（AMD）、P5GD1-VM、A7636IMS.190、P7H55-M LE（发布包产物）。
+  详见 [VALIDATED.md](VALIDATED.md)。
 - 仅影响 Legacy/CSM 启动路径；UEFI 不适用。
 
 ## 目录
@@ -74,6 +77,16 @@ amibios8-analyzer/     第三方：ami8.py、LH5 编解码（见下）
 UniBIOS/               第三方：Slab 段表解析、微码处理
 README.md / VALIDATED.md
 ```
+
+## amitool.py 是什么
+
+`amitool.py` 是一个通用的 **AMIBIOS8 镜像工具**（纯 Python 的 MMTool 替代），与本项目共用。
+它解析 AMIBIOS8 的 EBB/MAIN 模块链，可以列出、提取、插入、替换、删除和校验模块（包括
+kind-20 PCI Option ROM），处理 LH5 压缩，重算模块记录校验和、链指针及 AMIBIOSC 头校验字段；此外还有微码（`mc`）、DMI（`dmi`）、Logo（`logo`）、语言表（`lang`）等子命令。
+
+`add_nvme.py` 的一键流程只调用其中 `replace --mmtool-resize`、`insert` 和 `verify` 三个
+命令。平时使用不需要单独碰它；想手动检查镜像可以运行 `python amitool.py --help` 或
+`python amitool.py list <ROM>`。
 
 ## 第三方代码
 
@@ -104,6 +117,10 @@ README.md / VALIDATED.md
 
 ## 限制
 
-- **尚未实机刷写验证**。0.1alpha 的接口、目录和输出格式可能调整。
+- 实机验证仅覆盖 P5Q3 与 P7H55-M LE 两个镜像（P7H55-M LE 为历史构建镜像）；其余镜像只做了
+  静态校验。
+- 1B 变长后若上方没有足够空间，会使用 shift fallback 向下移动 1B 以下的整块 MAIN 记录；
+  现已支持带 EBB 的布局（P7H55-M LE），但要求 1B 下方有足够 FF 空间，且 EBB 不在移动块内。
+- 0.1alpha 的接口、目录和输出格式可能调整。
 - 实机前请确认可恢复（双 BIOS / 编程器 / 备份）。
 - 未知的 1B 结构会在补丁阶段报错退出；特殊的 NVRAM/布局也可能被拒绝。
