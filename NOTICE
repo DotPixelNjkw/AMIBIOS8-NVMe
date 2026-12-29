@@ -1,0 +1,25 @@
+AMIBIOS8-NVMe
+Copyright (C) 2026 AMIBIOS8-NVMe contributors
+
+This project is licensed under the GNU General Public License, version 3
+or (at your option) any later version (GPL-3.0-or-later).  The full license
+text is in the LICENSE file in this directory.
+
+Third-party components
+----------------------
+
+amibios8-analyzer/ (ami8.py, tools/lh5_encode.py)
+    MIT License; see amibios8-analyzer/LICENSE.
+    Copyright (c) 2026 Alejandro Juarez Contreras (0xrevers3r)
+    https://github.com/0xrevers3r/amibios8-analyzer
+
+UniBIOS/src/unibios/ (slab.py, model.py, microcode.py)
+    GPL-2.0-or-later; see UniBIOS/LICENSE.
+    https://github.com/RetroWave-Labs/UniBIOS
+
+NvmeOpRom/NvmeOpRom_generic.bin
+    Derived from the attachment in the Win-Raid Forum thread
+    "[Experimental] NVMe Option ROM" by Ethaniel (2018-04-30):
+    https://winraid.level1techs.com/t/experimental-nvme-option-rom/32528
+    Copyright belongs to the original author.  This binary is included as
+    research/trial material and is not covered by this project's GPL license.

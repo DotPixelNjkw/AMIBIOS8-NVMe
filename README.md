@@ -86,7 +86,8 @@ README.md / VALIDATED.md
 ## 许可证
 
 本项目的代码（`add_nvme.py`、`nvme_loader_patch.py`、`amitool.py`）以
-**GPL-3.0-or-later** 发布，全文见根目录 [LICENSE](LICENSE)。
+**GPL-3.0-or-later** 发布，全文见根目录 [LICENSE](LICENSE)；版权与第三方归属声明见
+[NOTICE](NOTICE)。
 
 - `amibios8-analyzer/`：MIT，许可证保留在 `amibios8-analyzer/LICENSE`。
 - `UniBIOS/`：上游为 GPL-2.0-or-later（许可证保留在 `UniBIOS/LICENSE`）；本项目按
