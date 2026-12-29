@@ -124,3 +124,13 @@ kind-20 PCI Option ROM），处理 LH5 压缩，重算模块记录校验和、�
 - 0.1alpha 的接口、目录和输出格式可能调整。
 - 实机前请确认可恢复（双 BIOS / 编程器 / 备份）。
 - 未知的 1B 结构会在补丁阶段报错退出；特殊的 NVRAM/布局也可能被拒绝。
+
+## 欢迎实测与反馈
+
+欢迎在其它 AMIBIOS8 主板上实机测试，成功或失败都欢迎通过
+[GitHub Issues](https://github.com/DotPixelNjkw/AMIBIOS8-NVMe/issues) 反馈。方便的请附上：
+
+- 主板型号、BIOS 版本、原版 ROM 文件名或来源；
+- 运行的命令和产物 SHA-256（脚本会打印）；
+- 结果：BIOS 是否识别 NVMe、能否从它启动、原有启动是否受影响；
+- 有报错就贴命令行输出文本（不要上传含个人数据的完整 NVRAM/BIOS 备份）。
