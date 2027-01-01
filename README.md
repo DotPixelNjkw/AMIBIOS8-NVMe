@@ -1,13 +1,13 @@
-# AMIBIOS8-NVMe 0.2alpha
+# AMIBIOS8-NVMe 0.2.1alpha
 
 给 **AMIBIOS8** 主板加入通用 NVMe（Legacy Option ROM）启动支持的一键脚本。
 
-> **0.2alpha（2027-01-01 OpROM + 启动项前缀更新）**：随包通用 OpROM 新增读取 NVMe
-> Model Number 并生成 `N<bus>[<nsid>]:<model>` 启动项名称；`add_nvme.py` 还会在匹配的
-> AMIBIOS8 1B 中为 NVMe 跳过 BIOS 类型前缀（如 `IDE:`），不匹配的旧结构则跳过该项。
-> 已对工作区 13 个官方 AMIBIOS8 输入完成全量脚本回归（13/13，其中 12 个应用前缀补丁、
-> 1 个跳过；见 [VALIDATED.md](VALIDATED.md)）。P5Q3 与 P7H55-M LE 的实机验证为历史构建记录；
-> 修改 BIOS 有风险，请自备编程器或恢复手段后再刷写。
+> **0.2.1alpha（2027-01-02 兼容性与提示更新）**：
+> - 1B lookup 调用段不再固定为 `0x4000`，改为从原调用捕获 offset+segment；新增支持 ECS P35T-A 0901（lookup 段 `477F`）与 ASRock X58 Extreme P2.90（lookup 段 `4102`）等样本，并校验 lookup 目标位于已加载的 1B 段内。
+> - 空间布局失败时输出可读提示：给出所需/可用/缺口字节和 Logo 模块大小；真实主区不足时建议删除或更换为更小的 Logo；存在大空洞但当前不支持自动搬移时明确提示不要为此删除 Logo。**不会自动删除或更换模块，也不改变布局策略。**
+> - 随包 OpROM 与 `amitool.py` 未变；默认 OpROM SHA-256 仍为 `48DF5D0B…`。
+> - 回归：原有 13 个官方输入的脚本结果保持 13/13（输出哈希不变）；统一原版库 32 项脚本回归为 29 通过、2 个预期布局失败（MSI 915P Neo2 Platinum、MSI P35 Neo-F）、1 个 Award 负向（ECS P965T-A）。详见 [VALIDATED.md](VALIDATED.md)。
+> - 历史实机验证仍仅 P5Q3 与 P7H55-M LE（历史构建产物）；修改 BIOS 有风险，请自备编程器或恢复手段后再刷写。
 
 ## 一键使用
 
@@ -31,7 +31,7 @@ SHA-256 `48DF5D0B2B456B67AE057DCE572459414D48924622739F7992F86B884DDF0092`；
    未命中则跳过这一步，不报错；
 2. 插入 kind-20 的 `BEEFF00D` 通用 NVMe Option ROM（默认放在板载 `10EC:8168` NIC 之后，
    没有则放最后一个 kind-20 之后）；
-3. 更新链指针、模块记录校验和及 AMIBIOSC 头校验字段，并自动处理 1B 变长后的空间；
+3. 更新链指针、模块记录校验和及 AMIBIOSC 头校验字段，并自动处理 1B 变长后的空间；主区确实不足时输出可读错误和 Logo 大小提示（不自动删除/更换模块）；
 4. 用 `amitool verify --baseline <输入>` 做最终校验。
 
 成功时退出码 0，打印新文件 SHA-256 与校验结果；识别、空间或校验失败都会以非零退出码
@@ -72,6 +72,7 @@ AMI BIOS 的 `IDE:`），并按自己的字段长度截断 product name（P7H55-
 - **1B 按 Class 匹配**：AMIBIOS8 的 1B 启动模块在加载 Option ROM 时按设备的 VID/DID 查模块。
   本工具在 1B 里加入一小段代码：当被查询设备是 NVMe（PCI Class `01:08:02`）时，把查询 ID
   换成占位 ID `F00D:BEEF` 并记住该设备的 BDF；其他设备保持原来的查询。
+- **1B lookup 段泛化（0.2.1alpha）**：lookup 例程所在的 far segment 不一定是 `0x4000`（例如 ECS P35T-A 为 `0x477F`、ASRock X58 Extreme 为 `0x4102`）；工具从原 `lcall` 捕获完整 far pointer，并在新增 stub / 替换调用中使用捕获段值；同时校验 lookup 目标位于已加载 1B 段内。原有 `0x4000` 镜像的输出不变。
 - **NVMe 跳过类型前缀**：新版 AMIBIOS8 的 DIM 前缀分发块（27 字节，SCSI/RAID/IDE 标签 ID 连续）
   若在 1B 中精确且唯一命中，则改用 NVMe 分支跳过类型前缀，`Class=01:08` 不再显示 `IDE:`
   前缀（也不写冒号）；其他设备保持原标签。未命中/结构不同时跳过，不报错。
@@ -91,10 +92,7 @@ AMI BIOS 的 `IDE:`），并按自己的字段长度截断 product name（P7H55-
 - 1B 需属于已知的 DIM loader 代码家族：Slab 带 `DIM_CSEG` 等段名（较新格式），或老式
   无段名 Slab 中能按代码特征唯一定位（更老的 512KB 版）。无法识别时会直接报错退出。
 - 实机验证：P5Q3（旧版发布产物）、P7H55-M LE（历史构建镜像，见 VALIDATED.md 说明）。
-- 2027-01-01 全量脚本回归：工作区 13 个官方 AMIBIOS8 输入全部通过
-  `add_nvme.py` + 新默认 OpROM 的注入/校验（13/13）；其中 12 个应用“NVMe 跳过类型前缀”
-  补丁，P5GD1 旧式 512KB 结构未命中并跳过。详见 [VALIDATED.md](VALIDATED.md)；
-  这是静态/校验验证，不替代实机刷写验证。
+- 脚本回归（2027-01-02，0.2.1alpha）：原有 13 个官方输入仍 13/13 通过且输出哈希不变；统一原版库 32 项中 29 项通过构建/校验，2 项为空间布局限制（MSI 915P Neo2 Platinum、MSI P35 Neo-F），1 项为 Award（ECS P965T-A，当前不适用）；另包含 5 家国产小厂 G41 样本均脚本通过。详见 [VALIDATED.md](VALIDATED.md)；这是静态/校验验证，不替代实机刷写验证。
 - 仅影响 Legacy/CSM 启动路径；UEFI 不适用。
 
 ## 目录
@@ -154,9 +152,9 @@ kind-20 PCI Option ROM），处理 LH5 压缩，重算模块记录校验和、�
 - 启动项名称受 BIOS 自身显示限制（P7H55-M LE 实测 product name 仅显示 14 字符）。NVMe
   类型前缀跳过补丁只在精确匹配的 1B 上生效；未匹配的旧式 512KB 布局（如 P5GD1）跳过，
   该布局的 DIM 本身也没有此前缀调用；未知结构的 BIOS 可能仍显示 `IDE:` 等类型前缀。
-- 1B 变长后若上方没有足够空间，会使用 shift fallback 向下移动 1B 以下的整块 MAIN 记录；
-  现已支持带 EBB 的布局（P7H55-M LE），但要求 1B 下方有足够 FF 空间，且 EBB 不在移动块内。
-- 0.2alpha 的接口、目录和输出格式可能调整。
+- 1B 变长后若上方没有足够空间，会尝试 shift fallback 向下移动 1B 以下的整块 MAIN 记录（已支持带 EBB 的 P7H55 布局；要求下方有足够 FF 空间且 EBB 不在移动块内）。空间确实不足时不自动重整布局、不删除/更换任何模块，只输出错误建议：MSI 915P Neo2 Platinum、MSI P35 Neo-F 仍会在构建阶段失败（P35 主区有大空洞但当前不支持自动搬移，提示会明确不要为此删 Logo）。
+- Award BIOS 不在当前 AMIBIOS8 工具范围；本版只处理 AMIBIOS8/Legacy。
+- 0.2.1alpha 的接口、目录和输出格式可能调整。
 - 实机前请确认可恢复（双 BIOS / 编程器 / 备份）。
 - 未知的 1B 结构会在补丁阶段报错退出；特殊的 NVRAM/布局也可能被拒绝。
 

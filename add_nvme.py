@@ -35,7 +35,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-__version__ = "0.2alpha"
+__version__ = "0.2.1alpha"
 
 HERE = Path(__file__).resolve().parent
 CORE = HERE if (HERE / "NvmeOpRom").is_dir() else HERE.parent
@@ -157,6 +157,60 @@ def _shift_fallback(d, h, main, ebb, m1b, newpl, payload, ident, out_path):
     return newend
 
 
+def _contiguous_ff_before(d, pos):
+    """Length of the run of 0xFF bytes immediately below pos."""
+    i = pos
+    while i > 0 and d[i - 1] == 0xFF:
+        i -= 1
+    return pos - i
+
+
+def _space_failure_message(d, h, main, ebb, m1b, newpl, payload, ident, reason):
+    """Explain a 1B-layout failure and suggest user-visible options."""
+    rec0 = A.build_record(newpl, m1b.kind, m1b.flags, m1b.ident, m1b.link_raw)
+    delta = len(rec0) - (m1b.end - m1b.start)
+    need = len(A.build_record(payload.read_bytes(), 0x20, 0, ident, 0))
+    needed = delta + need
+    below = sorted((x for x in main if x.start < m1b.start), key=lambda x: x.start)
+    available = _contiguous_ff_before(d, below[0].start) if below else 0
+    shortfall = max(0, needed - available)
+    base = A._main_base(d, h)
+    safe_min = max(base, min(x.start for x in main))
+    hole = A.choose_hole(d, len(rec0), main + ebb, safe_min, h)
+
+    lines = [
+        "ERROR: not enough free space in the AMI main module area.",
+        "  (%s)" % reason,
+        "  Need about %d more bytes (1B patch +%d; OpROM record %d)." %
+        (needed, delta, need),
+        "  Contiguous FF before the lowest main module: %d bytes; shortfall about %d bytes." %
+        (available, shortfall),
+    ]
+    if hole is not None:
+        lines += [
+            "  Diagnosis: a main-area FF hole at 0x%06X can hold the whole new 1B record," % hole[1],
+            "  but this version does not support relocating it there. This is not a simple",
+            "  space shortage; do not remove the logo just for this case. Please keep the",
+            "  image and report it.",
+        ]
+    else:
+        lines.append("  Suggested fix: delete or replace the boot logo with a smaller one, then retry.")
+        for seq, m in enumerate(A.all_sorted(ebb, main)):
+            if m.kind in (0x0E, 0x1A):
+                size = m.end - m.start
+                extra = "  [alone covers the shortfall]" if shortfall and size >= shortfall else ""
+                lines.append("    seq %d: %s (kind %02X), ROM footprint %d bytes%s" %
+                             (seq, "OEM Logo" if m.kind == 0x0E else "Small Logo",
+                              m.kind, size, extra))
+        lines += [
+            "  Inspect modules: amitool.py list <input>",
+            "  Delete a logo: amitool.py delete <input> <seq> --out <without_logo.rom>",
+            "  Then run add_nvme.py on that output. Back up the original BIOS; changing the",
+            "  logo changes the boot splash screen.",
+        ]
+    return "\n".join(lines)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Add NVMe support to an AMIBIOS8 image (1B loader patch + generic OpROM)")
     ap.add_argument("--version", action="version", version="AMIBIOS8-NVMe " + __version__)
@@ -223,8 +277,12 @@ def main(argv=None):
                                 capture_output=True, text=True)
             if rp.returncode != 0:
                 if "no FF space above the physical block" in (rp.stdout + rp.stderr):
-                    hole = _shift_fallback(d, h, main, ebb, m1b, newpl, payload.read_bytes(),
-                                           ident, tmp_rom)
+                    try:
+                        hole = _shift_fallback(d, h, main, ebb, m1b, newpl,
+                                               payload.read_bytes(), ident, tmp_rom)
+                    except SystemExit as exc:
+                        raise SystemExit(_space_failure_message(
+                            d, h, main, ebb, m1b, newpl, payload, ident, str(exc)))
                 else:
                     sys.stderr.write(rp.stdout + rp.stderr)
                     raise SystemExit(rp.returncode)

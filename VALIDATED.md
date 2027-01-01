@@ -1,14 +1,15 @@
-# 已验证镜像（0.2alpha · 2027-01-01 更新）
+# 已验证镜像（0.2.1alpha · 2027-01-02 更新）
 
 ## 验证方式
 
 - 验证入口：发布包自带 `add_nvme.py`，使用随包默认 OpROM
   `NvmeOpRom/NvmeOpRom_generic.bin`（7680 字节，SHA-256
   `48DF5D0B2B456B67AE057DCE572459414D48924622739F7992F86B884DDF0092`）。
-- 对工作区 `inputs/OriginalBIOS/` 的 **全部 13 个官方 AMIBIOS8 输入**逐个执行一键注入流程。
-- 每个产物都执行 `amitool verify --baseline <输入> --no-decode` 并通过，`bad_checksum=0`。
+- 对工作区原有 13 个官方 AMIBIOS8 输入逐个执行一键注入流程；2027-01-02 的 0.2.1alpha 发布校验还覆盖统一原版库的 32 个输入（原有 13 + 下载 19；见开发工作区 `inputs/OriginalBIOS_Library/manifest.json`）。
+- 通过项执行 `amitool verify --baseline <输入> --no-decode` 并通过，`bad_checksum=0`。
 - 额外检查：产物中 `BEEFF00D` kind-20 模块的展开 payload 与随包默认 OpROM 逐字节一致；
-  产物 SHA-256 与脚本打印一致。
+  产物 SHA-256 与预期输出哈希/脚本打印一致。
+- 预期失败项（`fail_layout` / `not_amibios8`）检查退出码非零并匹配对应错误标记。
 - 前缀补丁检查：12 个命中 27 字节 DIM 分发块的产物中均出现预期的新块（且捕获的 SCSI
   字符串 ID 与原版匹配）；P5GD1 旧式 512KB 结构未命中，保持原样。
 - Python 版本：最低 Python 3.10；同一回归在 Python 3.10.8 下运行也通过（13/13）。
@@ -16,6 +17,8 @@
 - 以上是脚本/静态/校验验证，**不等于实机刷写与启动验证**。实机记录见下方历史验证一节。
 
 ## 2027-01-01 全量脚本回归（13/13 通过；前缀补丁 12 应用 / 1 跳过）
+
+> 0.2.1alpha 发布前复核（2027-01-02）：本表 13 个输出的 SHA-256 全部保持不变（13/13），即 lookup 段泛化对原有板子无行为变化。
 
 | 主板 / BIOS（官方输入） | 大小 | 记录数 | 前缀补丁 | h+14 前 → 后 | 校验区间和 | 输出 SHA-256 | 结果 |
 |---|---:|---:|---|---:|---:|---|---|
@@ -43,7 +46,19 @@
 - 回归脚本是开发工作区里的 `projects/NVMe-BIOS-Core/analysis/run_release_matrix.py`，
   不在发布包内；结果明细保存在开发工作区的 `output/release_matrix_summary.json`。
 
+## 2027-01-02 · 0.2.1alpha 脚本验证（统一原版库 32 项）
+
+- 统一原版库 32 项（原有 13 + 下载 19）用 0.2.1alpha 发布入口运行：**29 项通过，2 项预期 `fail_layout`，1 项预期 `not_amibios8`，全部符合预期**。
+- 新增通过（相对 0.2alpha 的 loader 修复）：ECS P35T-A 0901（lookup 段 `477F`）与 ASRock X58 Extreme P2.90（lookup 段 `4102`）；两者均为 1 MB AMIBIOS8，输出为 23/22 条记录、0 坏校验、前缀补丁 applied。
+- 预期失败：MSI 915P Neo2 Platinum 1.8（512 KB，主区空间不足）、MSI P35 Neo-F 1.A（1 MB，当前自动布局不支持搬移其大空洞）；ECS P965T-A V1.0B P65A830 为 Award（无 AMIBIOSC0800 头）。空间不足时工具只输出可读提示（含所需/可用/缺口字节与 Logo 模块大小），不会自动删除或更换模块；P35 的提示会明确不要为此删 Logo。
+- 等价性验证：旧实现可识别的 25 个 AMIBIOS8 镜像 `detect_sites` 结果一致，1B 补丁逐字节一致；原有 13 个官方输入输出哈希 13/13 不变；此前已通过的 9 个候选产物哈希 9/9 不变。
+- 国产小厂样本：铭瑄 MS-G41MDL G1.3L、七彩虹 C.G41 TWIN V21 1004N、梅捷 SY-I5G41-L V5.0 G1.3L、盈通 G41V3 V1.1 S02、致铭 ZM-ELG41F-LM ZMG41F03 均通过构建/校验。
+- 用户可见变更：lookup 段泛化（新增支持上述两块板）和空间不足提示。随包 OpROM（`48DF5D0B…`）与 `amitool.py` 未变。
+- 以上均为静态/脚本验证，**未新增实机刷写/启动验证**。结果明细保存在开发工作区 `projects/NVMe-BIOS-Core/output/bios_unified_regression_summary.json`（统一库与入口见 `inputs/OriginalBIOS_Library/`、`analysis/run_unified_bios_regression.py`，不随发布包附带）。
+
 ## 历史实机验证
+
+> 以下均为历史记录；0.2.1alpha 未新增实机验证。
 
 - **P5Q3（旧版发布产物）**：旧版 `add_nvme.py` 产物（SHA-256
   `176104DD8F196B82DB9C53FFC804E4C7C9F7FFE5FF4A53B8CB93813FB7BFBEBB`，旧 OpROM，

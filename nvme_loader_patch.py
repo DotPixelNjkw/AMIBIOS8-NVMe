@@ -5,7 +5,9 @@
 Detects the DIM_CSEG loader sites by byte patterns (no hard-coded board
 addresses), adds an NVME_CLS Slab segment (class stubs, BDF save, save+forward)
 and redirects the 5 module-lookup sites so that a real NVMe controller is
-resolved as the placeholder ID (default F00D:BEEF).
+resolved as the placeholder ID (default F00D:BEEF).  The lookup routine's
+far-pointer segment is taken from the original call rather than assuming
+4000, because some AMIBIOS8 builds load that code at another segment.
 
 Also patches the DIM type-prefix dispatch when the exact 27-byte pattern is
 present exactly once and its SCSI/RAID/IDE string IDs are consecutive.  NVMe
@@ -40,8 +42,12 @@ STUB_C9_OFF = 0x60
 STUB_SAVE_FWD_OFF = 0xA0
 IDENT_DEFAULT = 0xBEEFF00D
 
-_EXIST = re.compile(rb"\x66\x60\xbf\x00\x00\x9a(..)\x00\xf0\xb3\x20\x9a(..)\x00\x40", re.S)
-_CAPTURE = re.compile(rb"\x1e\x06\x53\xb3\x20\x9a(..)\x00\x40", re.S)
+# The far-pointer segment of the module-lookup routine is not always 4000:
+# e.g. ECS P35T-A uses 477F and ASRock X58 Extreme uses 4102.  Capture the
+# complete far pointer (offset + segment) instead of hardcoding 4000; the
+# surrounding instruction sequence is otherwise unchanged.
+_EXIST = re.compile(rb"\x66\x60\xbf\x00\x00\x9a(..)\x00\xf0\xb3\x20\x9a(..)(..)", re.S)
+_CAPTURE = re.compile(rb"\x1e\x06\x53\xb3\x20\x9a(..)(..)", re.S)
 _CS_MOV_BX = re.compile(rb"\x2e\x89\x1e", re.S)
 
 # DIM storage-class label dispatch in newer AMIBIOS8 1B layouts:
@@ -87,7 +93,8 @@ def detect_sites(payload: bytes):
     exist_query = base + ex.start() + 12       # lcall 4000:LOOKUP_C
     cfg_off = int.from_bytes(ex.group(1), "little")
     cfg_seg = 0xF000
-    lookup_c = int.from_bytes(ex.group(2), "little")
+    lookup_c = (int.from_bytes(ex.group(2), "little"),
+                int.from_bytes(ex.group(3), "little"))
 
     caps = list(_CAPTURE.finditer(data))
     if len(caps) != 2:
@@ -96,9 +103,27 @@ def detect_sites(payload: bytes):
     query1 = capture1 + 5
     capture2 = base + caps[1].start()
     query2 = capture2 + 5
-    lookup_a = int.from_bytes(caps[0].group(1), "little")
-    if int.from_bytes(caps[1].group(1), "little") != lookup_a:
+    lookup_a = (int.from_bytes(caps[0].group(1), "little"),
+                int.from_bytes(caps[0].group(2), "little"))
+    lookup_a2 = (int.from_bytes(caps[1].group(1), "little"),
+                 int.from_bytes(caps[1].group(2), "little"))
+    if lookup_a2 != lookup_a:
         raise SystemExit("capture lookup targets differ")
+
+    # A lookup target must be real code inside one of the loaded 1B slab
+    # segments.  This guards against accidentally treating unrelated bytes as
+    # an anchor when the pattern is generalized to unknown lookup segments.
+    def _inside_loaded_segment(far):
+        off, seg = far
+        lin = (seg << 4) + off
+        return any(g.load_address is not None and
+                   g.load_address <= lin < g.load_address + g.size
+                   for g in s.segments)
+
+    for what, far in (("exist lookup", lookup_c), ("capture lookup", lookup_a)):
+        if far[1] == 0 or not _inside_loaded_segment(far):
+            raise SystemExit("%s target %04X:%04X is outside loaded 1B segments"
+                             % (what, far[1], far[0]))
 
     slots = [(base + m.start(), data[m.start() + 3] | (data[m.start() + 4] << 8))
              for m in _CS_MOV_BX.finditer(data)]
@@ -162,7 +187,8 @@ def patch_nvme_prefix(payload: bytes):
     return bytes(new), info
 
 
-def _make_class_stub(p, lookup_off):
+def _make_class_stub(p, lookup):
+    lookup_off, lookup_seg = lookup
     code = bytearray()
     fixups = []
     labels = {}
@@ -188,7 +214,7 @@ def _make_class_stub(p, lookup_off):
     emit(struct.pack("<I", p["ident"]))
     labels["skip"] = len(code)
     emit("07"); emit("1f"); emit("66 61"); emit("9d")   # pop es/ds/ad, popf
-    emit("ea"); emit(struct.pack("<HH", lookup_off, 0x4000))
+    emit("ea"); emit(struct.pack("<HH", lookup_off, lookup_seg))
     for pos, lbl in fixups:
         code[pos + 1] = (labels[lbl] - (pos + 2)) & 0xFF
     assert len(code) == 57, len(code)
@@ -294,14 +320,16 @@ def patch_loader_payload(payload: bytes, ident: int = IDENT_DEFAULT) -> bytes:
                              (lin, what, got.hex(), old.hex()))
         out[o:o + len(old)] = new
 
+    lookup_a = p["lookup_a"]
+    lookup_c = p["lookup_c"]
     patch(p["exist_cfg"], b"\x9a" + struct.pack("<HH", p["cfg_off"], p["cfg_seg"]),
           b"\x9a" + struct.pack("<HH", STUB_SAVE_FWD_OFF, p["stub_seg"]), "exist cfg")
-    patch(p["exist_query"], b"\x9a" + struct.pack("<HH", p["lookup_c"], 0x4000),
+    patch(p["exist_query"], b"\x9a" + struct.pack("<HH", *lookup_c),
           b"\x9a" + struct.pack("<HH", STUB_C9_OFF, p["stub_seg"]), "exist query")
     patch(p["capture1"], bytes.fromhex("1e 06 53 b3 20"),
           b"\xea" + struct.pack("<HH", STUB_SAVE_BDF_OFF, p["stub_seg"]), "second capture")
-    patch(p["query1"], b"\x9a" + struct.pack("<HH", p["lookup_a"], 0x4000),
+    patch(p["query1"], b"\x9a" + struct.pack("<HH", *lookup_a),
           b"\x9a" + struct.pack("<HH", 0, p["stub_seg"]), "second query")
-    patch(p["query2"], b"\x9a" + struct.pack("<HH", p["lookup_a"], 0x4000),
+    patch(p["query2"], b"\x9a" + struct.pack("<HH", *lookup_a),
           b"\x9a" + struct.pack("<HH", 0, p["stub_seg"]), "finalize query")
     return bytes(out)
