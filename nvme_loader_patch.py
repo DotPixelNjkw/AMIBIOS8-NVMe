@@ -7,6 +7,11 @@ addresses), adds an NVME_CLS Slab segment (class stubs, BDF save, save+forward)
 and redirects the 5 module-lookup sites so that a real NVMe controller is
 resolved as the placeholder ID (default F00D:BEEF).
 
+Also patches the DIM type-prefix dispatch when the exact 27-byte pattern is
+present exactly once and its SCSI/RAID/IDE string IDs are consecutive.  NVMe
+(PCI class 01:08) then skips the BIOS type prefix (e.g. "IDE:").  Older 1B
+layouts without that pattern are intentionally left unchanged.
+
 Validated against P5G41C (0702), P7H55-M-LE (0801) and P5Q3 (1102) 1B modules.
 """
 from __future__ import annotations
@@ -38,6 +43,17 @@ IDENT_DEFAULT = 0xBEEFF00D
 _EXIST = re.compile(rb"\x66\x60\xbf\x00\x00\x9a(..)\x00\xf0\xb3\x20\x9a(..)\x00\x40", re.S)
 _CAPTURE = re.compile(rb"\x1e\x06\x53\xb3\x20\x9a(..)\x00\x40", re.S)
 _CS_MOV_BX = re.compile(rb"\x2e\x89\x1e", re.S)
+
+# DIM storage-class label dispatch in newer AMIBIOS8 1B layouts:
+#   mov bx,0; cmp ch,1; jne use; mov bx,SCSI; cmp cl,0; je use;
+#   mov bx,RAID; cmp cl,4; je use; mov bx,IDE; use: or bx,bx; je end
+# The three label IDs are consecutive in every supported sample.
+PREFIX_PATCH_SIZE = 27
+_PREFIX_BLOCK = re.compile(
+    rb"\xbb\x00\x00\x80\xfd\x01\x75\x13\xbb(?P<scsi>..)\x80\xf9\x00\x74\x0b"
+    rb"\xbb(?P<raid>..)\x80\xf9\x04\x74\x03\xbb(?P<ide>..)\x0b\xdb\x74(?P<je>.)",
+    re.S,
+)
 
 
 def detect_sites(payload: bytes):
@@ -101,6 +117,49 @@ def detect_sites(payload: bytes):
         "cfg_off": cfg_off, "cfg_seg": cfg_seg,
         "bdf_off": bdf_off, "dim_offset": dim.offset,
     }
+
+
+def detect_nvme_prefix(payload: bytes) -> dict:
+    """Locate the optional DIM type-prefix dispatch patch site."""
+    matches = list(_PREFIX_BLOCK.finditer(payload))
+    if not matches:
+        return {"applicable": False, "reason": "pattern-not-found", "offset": None}
+    if len(matches) != 1:
+        return {"applicable": False, "reason": "pattern-ambiguous",
+                "offset": None, "matches": len(matches)}
+    m = matches[0]
+    scsi, raid, ide = (struct.unpack("<H", m.group(k))[0]
+                       for k in ("scsi", "raid", "ide"))
+    info = {"offset": m.start(), "size": PREFIX_PATCH_SIZE,
+            "scsi_id": scsi, "raid_id": raid, "ide_id": ide}
+    if raid != scsi + 1 or ide != scsi + 2:
+        info.update({"applicable": False, "reason": "label-ids-not-consecutive"})
+        return info
+    info.update({"applicable": True, "reason": "matched"})
+    return info
+
+
+def patch_nvme_prefix(payload: bytes):
+    """Apply the NVMe-only type-prefix skip patch when the pattern matches.
+
+    Returns (new_payload, info).  If the pattern is missing/ambiguous or the
+    label IDs are not consecutive, the payload is returned unchanged and
+    info["applicable"] is False.  This is deliberately a skip, not an error:
+    older 512KB AMIBIOS8 DIM layouts such as P5GD1 have no such prefix logic.
+    """
+    info = detect_nvme_prefix(payload)
+    if not info.get("applicable"):
+        info["applied"] = False
+        return payload, info
+    off = info["offset"]
+    new = bytearray(payload)
+    new[off:off + PREFIX_PATCH_SIZE] = (
+        bytes.fromhex("33 DB FE CD 75 15 BB") +
+        struct.pack("<H", info["scsi_id"]) +
+        bytes.fromhex("84 C9 74 0E 43 80 F9 04 74 08 43 80 F9 08 75 02 33 DB")
+    )
+    info["applied"] = True
+    return bytes(new), info
 
 
 def _make_class_stub(p, lookup_off):
@@ -212,6 +271,8 @@ def _add_slab_segment(payload, blob, stub_load):
 
 
 def patch_loader_payload(payload: bytes, ident: int = IDENT_DEFAULT) -> bytes:
+    # Optional DIM display-name patch: only for newer layouts matching exactly.
+    payload, _prefix_info = patch_nvme_prefix(payload)
     p = detect_sites(payload)
     p["ident"] = ident
     blob = build_stub_blob(p)

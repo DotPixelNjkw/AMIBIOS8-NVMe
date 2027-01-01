@@ -1,42 +1,58 @@
-# 已验证镜像（0.1alpha）
+# 已验证镜像（0.2alpha · 2027-01-01 更新）
 
-验证方式：
+## 验证方式
 
-- `amitool verify --baseline <原版>`：记录校验和、boot64k sum32=0，AMIBIOSC 头校验区间和保持原版目标。
-- AMIBCP 3.47 打开产物并另存：重新打包后校验区间和与占位模块/1B 补丁段仍保持一致。
-- 实机刷写：P5Q3、P7H55-M LE 已由用户实机刷写并启动，结果正常（P7H55-M LE 用的是历史构建镜像，详见文末）。
-- 产物不随包附带，可按下方 SHA-256 用脚本从原版重建核对。
+- 验证入口：发布包自带 `add_nvme.py`，使用随包默认 OpROM
+  `NvmeOpRom/NvmeOpRom_generic.bin`（7680 字节，SHA-256
+  `48DF5D0B2B456B67AE057DCE572459414D48924622739F7992F86B884DDF0092`）。
+- 对工作区 `inputs/OriginalBIOS/` 的 **全部 13 个官方 AMIBIOS8 输入**逐个执行一键注入流程。
+- 每个产物都执行 `amitool verify --baseline <输入> --no-decode` 并通过，`bad_checksum=0`。
+- 额外检查：产物中 `BEEFF00D` kind-20 模块的展开 payload 与随包默认 OpROM 逐字节一致；
+  产物 SHA-256 与脚本打印一致。
+- 前缀补丁检查：12 个命中 27 字节 DIM 分发块的产物中均出现预期的新块（且捕获的 SCSI
+  字符串 ID 与原版匹配）；P5GD1 旧式 512KB 结构未命中，保持原样。
+- 以上是脚本/静态/校验验证，**不等于实机刷写与启动验证**。实机记录见下方历史验证一节。
 
-## 发布包 `add_nvme.py` 产物
+## 2027-01-01 全量脚本回归（13/13 通过；前缀补丁 12 应用 / 1 跳过）
 
-| 主板 / BIOS | 大小 | 输出名 | 记录数 | h+14 前 → 后 | 校验区间和 | 输出 SHA-256 | 实机 |
-|---|---:|---|---:|---:|---:|---|---|
-| P5Q31102 | 1 MB | `P5Q3NV_full.ROM` | 28 | `A7EE91FE → 47E1795A` | `0xA840775A` | `176104DD8F196B82DB9C53FFC804E4C7C9F7FFE5FF4A53B8CB93813FB7BFBEBB` | 通过 |
-| P5W-DH ASUS Deluxe 3002 | 1 MB | `P5WDH_NVMe_full.ROM` | 30 | `DF0A6EB9 → D8E65E80` | `0x0` | `635E9024296DDDEDFACD6B6482AD35E2B0A089DA0D46F9F7F99B2C24277071C8` | — |
-| P6T-SE 0908 | 2 MB | `P6TSE_NVMe_full.ROM` | 32 | `CB3A5898 → CB3A53C7` | `0x07BF850E` | `4A59B20A3D7B411E681477A5E7EF211F08E9B6EF0F0A90041EEB7668B272A9C5` | — |
-| M3A78-EMH HDMI 1302（AMD） | 1 MB | `M3A78_NVMe_full.ROM` | 28 | `697310D2 → 61B9D80D` | `0x0` | `241EEFE4BD59D4540ED6A347A29F3634F6A3FA44F77C196CC7820F594B7EC807` | — |
-| P5GD1-VM 1015.003（老格式 1B） | 512 KB | `P5GD1_NVMe_full.ROM` | 21 | `6F374027 → 4B95A9E5` | `0x0` | `BFB4820A6C80143AA2BB767FCFF34F595C61A13FF4417FC7065803D5EB9B85FC` | — |
-| A7636IMS.190（MSI，8 MB） | 8 MB | `A7636IMS.190_NVMe.ROM` | 25 | `CB3B0360 → CB3AFE44` | `0x667FF65B` | `85F85B525EF69CE9CDCD938BF5ADC27E3AE2BECB4F947690EEC163688F9A9BFB` | — |
-| P7H55-M LE 0801（EBB 布局，shift fallback） | 8 MB | `P7H55-M-LE_NVMe.ROM` | 32 | `EADAFABC → EADB09D7` | `0x2685E065` | `31E39F7FBCBBD954F045120AAB78C234F287AF0782A4156266BB2A94DA31D3E` | — |
+| 主板 / BIOS（官方输入） | 大小 | 记录数 | 前缀补丁 | h+14 前 → 后 | 校验区间和 | 输出 SHA-256 | 结果 |
+|---|---:|---:|---|---:|---:|---|---|
+| A7636IMS.190（MSI，8 MB） | 8 MB | 25 | 应用 | `CB3B0360 → CB3AFE1E` | `0x667FF65B` | `BD0C2400C4D12279975CB07F5A1A8F1E4EE2BB79DC9280916888969BE9AE99E6` | 通过 |
+| A7636IMS.rom（MSI，8 MB） | 8 MB | 28 | 应用 | `CB39194E → CB391426` | `0x667FF65B` | `C52CA81B75AAE2358EEA6A7E7EB2354A0E939C0D36FEBA1A54B413785799F93D` | 通过 |
+| 1CF849.rom（C.G41 TWIN V20_1004n） | 1 MB | 24 | 应用 | `FD2B3F1C → 17960E1D` | `0x0` | `088664BBF43FA0637A6A23F8932F4A6E4512F7A559EC9E7E676BAE9AE3C699A6` | 通过 |
+| CP45TV1K.ROM | 1 MB | 22 | 应用 | `3E923F18 → 8CB60BD3` | `0x0` | `EEA77EF4BDA48E2A41D1EB57DB9C1DD1A5EF7C6D5CD379744D2B2670F42D694C` | 通过 |
+| PA80303A.ROM（H55H-CM V1.0） | 1 MB | 26 | 应用 | `C34310DC → C3430BE6` | `0x0` | `A990339C5904698E9D4280C899EDC4E0B47E03C2CD93A3BD024DE2F602920CBE` | 通过 |
+| M3A78-EMH-ASUS-HDMI-1302.ROM（AMD） | 1 MB | 28 | 应用 | `697310D2 → 3AE18FF8` | `0x0` | `CE049CCB46355267FCCB7CD4E186F9048BCA1823BD5B2CCCB2226EF596830278` | 通过 |
+| DG41AR11.ROM（onda_g41a_bios101dol） | 1 MB | 22 | 应用 | `5AFF3F1A → 004B5268` | `0x0` | `E66EAB690DF01C2CEF161D47EA07639044830639472974628BEC78B178109FCC` | 通过 |
+| P5G41C-M-LX-ASUS-0702.ROM | 1 MB | 23 | 应用 | `3F9FD6A5 → 0FC90C41` | `0x2A7F6654` | `2F6292F723EB5D233817615F65242B6DCC8E148A53EE94297D364A30DAB70D48` | 通过 |
+| P5GD1-VM-ASUS-1015.003（512KB 旧式 1B） | 512 KB | 21 | 跳过（未命中） | `6F374027 → 3C4F48DB` | `0x0` | `FE3961E715E899EAFC997A1F12F6205178EBC0158432F47046D6E5B991AE6032` | 通过 |
+| P5Q31102.ROM | 1 MB | 28 | 应用 | `A7EE91FE → E77F4E1F` | `0xA840775A` | `DC700CE77E26F44A42DE59784A7F224A7413E8D7F56F5C34C919767D6F42A486` | 通过 |
+| P5W-DH-ASUS-Deluxe-3002.ROM | 1 MB | 30 | 应用 | `DF0A6EB9 → 6C3EE9AC` | `0x0` | `62F5459B9BE9561855ED01F6C98876B35E0C276EC91300650971A50D73714DF8` | 通过 |
+| P6T-SE-ASUS-0908.ROM | 2 MB | 32 | 应用 | `CB3A5898 → CB3A53A0` | `0x07BF850E` | `8BC7875BC643A2AD301ACA2B7D13B87B933B2C67BB4CE8D9CA884ACB4E61AA8F` | 通过 |
+| P7H55-M-LE-ASUS-0801.ROM（EBB 布局） | 8 MB | 32 | 应用 | `EADAFABC → EADB0A49` | `0x2685E065` | `06801196EC5375896630E1541D15406B114980A18D13673B9CDA8CD8FCA54BDA` | 通过 |
 
 说明：
 
-- 上述产物都由本包 `add_nvme.py` 一键生成；输入为官方 AMIBIOS8 镜像（ASUS / MSI）。
-- 不同板子上 `h+14` 数值不同是正常的（它按各板原始目标与内容重算）；判断是否一致看
-  “校验区间和”是否等于原版目标。
-- AMIBCP 另存时会重新整理模块布局，因此它另存后的 `h+14` 可能与本表不同，但校验区间和
-  仍与表中目标一致。
+- 所有产物的记录校验和均为 0 个坏记录，`boot64k sum32=0`；校验区间和保持与各自原版目标一致。
+- 前缀补丁使用 27 字节原地替换，仅在 DIM 分发块唯一命中且 SCSI/RAID/IDE 字符串 ID 连续时
+  应用；不匹配的旧式结构不补，不因未命中而报错。
+- 不同板子的 `h+14` 数值本来就不同，判断一致性看“校验区间和”是否保持原版目标。
+- 产物不随包附带；可按输入文件 + 本表 SHA-256 用当前发布包重建核对。
+- 回归脚本是开发工作区里的 `projects/NVMe-BIOS-Core/analysis/run_release_matrix.py`，
+  不在发布包内；结果明细保存在开发工作区的 `output/release_matrix_summary.json`。
 
-## 实机验证补充
+## 历史实机验证
 
-P7H55-M LE 的实机验证使用的不是上表产物，而是下面这个历史镜像：
-
-| 主板 / BIOS | 大小 | 实测产物 | SHA-256 | 生成方式 |
-|---|---:|---|---|---|
-| ASUS P7H55-M LE（0801） | 8 MB | `P7H55NV_class_ami.ROM` | `51B802D800910FB7222470977ED6AF0D9F5684097ADA95EBE016BD2ABB067B2B` | 历史开发流程：class 版 1B 补丁（另含解锁超频菜单的 1 字节无关改动）+ 旧版通用 OpROM + AMIBCP 3.47 另存规范化；**不是**当前发布包 `add_nvme.py` 的直接产物 |
-
-当前发布包 `add_nvme.py` 已支持该板的 EBB 布局：1B 变长后上方空间不足时使用 shift fallback，
-将 1B 以下的整块 MAIN 记录下移，EBB 记录留在原位并修复相关链接。上表 `P7H55-M-LE_NVMe.ROM`
-即由当前发布包生成，只做了静态校验；它与实测历史镜像在 1B 补丁和 OpROM 版本上并不完全相同。
-
-其余 AMIBIOS8 样本（P5G41 等）在开发过程中以同一 1B 补丁逻辑验证过锚点识别，未列入上表。
+- **P5Q3（旧版发布产物）**：旧版 `add_nvme.py` 产物（SHA-256
+  `176104DD8F196B82DB9C53FFC804E4C7C9F7FFE5FF4A53B8CB93813FB7BFBEBB`，旧 OpROM，
+  无前缀补丁）已由用户实机刷写并启动，结果正常。本轮新产物为
+  `DC700CE77E26F44A42DE59784A7F224A7413E8D7F56F5C34C919767D6F42A486`（上表，含新 OpROM
+  和前缀跳过补丁），只做了脚本/校验验证，**未实机重测**。
+- **P7H55-M LE（0801）**：实机验证使用的是历史开发镜像 `P7H55NV_class_ami.ROM`
+  （SHA-256 `51B802D800910FB7222470977ED6AF0D9F5684097ADA95EBE016BD2ABB067B2B`；
+  历史流程：class 版 1B 补丁 + 解锁超频菜单的 1 字节无关改动 + 旧版通用 OpROM +
+  AMIBCP 3.47 另存规范化），不是当前发布包 `add_nvme.py` 的直接产物。
+  当前发布包的 1B 补丁、前缀补丁和 OpROM 版本与历史镜像并不完全相同；上表
+  `P7H55-M-LE` 产物仅做脚本/校验验证。
+- 历史版本还做过 AMIBCP 3.47 另存交叉核对（记录校验区间和与占位模块/1B 补丁段保持一致）；
+  本轮新产物未重新做 AMIBCP 交叉核对。

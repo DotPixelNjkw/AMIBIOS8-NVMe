@@ -12,10 +12,15 @@ Steps (all scripted, no GUI):
        query / 2nd-loader capture / 2nd query / finalize query + BDF slot);
      - adds an NVME_CLS Slab segment at E800:0000 with the class-match stubs;
      - redirects the 5 OpROM lookup sites to the F00D:BEEF placeholder.
+     - if the 27-byte DIM type-prefix dispatch pattern matches exactly once
+       and its SCSI/RAID/IDE string IDs are consecutive, replaces it so NVMe
+       (PCI class 01:08) skips the BIOS type prefix; otherwise skips this
+       optional patch without failing (older 512KB layouts such as P5GD1).
   2. amitool replace <1B index> --mmtool-resize: writes the grown 1B record back
      (re-links chain, shifts following MAIN records, fixes checksums).
   3. use the bundled generic OpROM NvmeOpRom/NvmeOpRom_generic.bin (PCIR
-     F00D:BEEF; already patched for class-code discovery, no build step).
+     F00D:BEEF; class-code discovery + model-name/N-prefix product name,
+     no build step).
   4. amitool insert kind-20 ident BEEFF00D after the onboard NIC (10EC:8168).
   5. amitool verify --baseline <input>.
 """
@@ -30,7 +35,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-__version__ = "0.1alpha"
+__version__ = "0.2alpha"
 
 HERE = Path(__file__).resolve().parent
 CORE = HERE if (HERE / "NvmeOpRom").is_dir() else HERE.parent
@@ -175,6 +180,7 @@ def main(argv=None):
     if out.exists() and not a.force:
         raise SystemExit("output exists (use --force): %s" % out)
 
+    prefix_info = None
     try:
         vid = int(a.vendor, 16)
         did = int(a.device, 16)
@@ -207,6 +213,7 @@ def main(argv=None):
             if m1b is None:
                 raise SystemExit("1B module not found; cannot patch loader")
             pl = A.expanded(d, m1b)
+            prefix_info = nvme_loader_patch.detect_nvme_prefix(pl)
             newpl = nvme_loader_patch.patch_loader_payload(pl, ident)
             pfile.write_bytes(newpl)
             idx = [i for i, m in enumerate(A.all_sorted(ebb, main)) if m is m1b][0]
@@ -237,9 +244,22 @@ def main(argv=None):
         v = run([sys.executable, TOOL, "verify", out, "--baseline", rom, "--no-decode"])
         d2, h2, main2, ebb2 = A.load(str(out))
         import struct
+        if a.no_loader_patch:
+            prefix_status, prefix_reason = "not-attempted", "no-loader-patch"
+        elif prefix_info and prefix_info.get("applicable"):
+            prefix_status = "applied"
+            prefix_reason = prefix_info.get("reason", "matched")
+        else:
+            prefix_status = "skipped"
+            prefix_reason = (prefix_info or {}).get("reason", "not-detected")
         info = {
             "input": str(rom), "output": str(out),
             "loader_patched": loader_patched, "anchor_main": ai,
+            "prefix_patch": prefix_status,
+            "prefix_patch_reason": prefix_reason,
+            "prefix_patch_offset": (prefix_info or {}).get("offset"),
+            "prefix_patch_scsi_id": ("%04X" % prefix_info["scsi_id"])
+                if prefix_info and prefix_info.get("scsi_id") is not None else None,
             "new_ident": "%08X" % ident, "payload": str(payload),
             "payload_bytes": payload.stat().st_size,
             "records": len(main2) + len(ebb2),
@@ -256,6 +276,7 @@ def main(argv=None):
             print("input :", rom)
             print("output:", out)
             print("loader 1B patched:", loader_patched)
+            print("prefix patch:", prefix_status, "(%s)" % prefix_reason)
             print("OpROM :", payload, "(%d bytes, ident %08X)" % (payload.stat().st_size, ident))
             print("anchor: after MAIN[%d]" % ai)
             print("header h+14:", info["h14_before"], "->", info["h14_after"])
